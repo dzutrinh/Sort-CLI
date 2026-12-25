@@ -16,7 +16,7 @@
  *	1.0.0:
  *	- Claude-CLI-style interface: transcript, prompt with slash commands
  *	  and autocomplete, plain-language requests, spinner and hints
- *	- 35 algorithms, among them TimSort, smoothsort, introsort, dual-pivot
+ *	- 34 algorithms, among them TimSort, smoothsort, introsort, dual-pivot
  *	  quicksort, radix, bucket, bitonic and Batcher networks, shear sort
  *	- Step forwards and backwards through any run; races of several
  *	  algorithms on the same data; work counts with /compare
@@ -48,7 +48,8 @@ static void app_help(void) {
 	printf("  -g, --gradient <name>  Color gradient preset (rainbow, viridis, plasma, magma, turbo, ...)\n");
 	printf("      --truecolor        Smooth 24-bit gradients (default when COLORTERM=truecolor)\n");
 	printf("      --256              Use the 256-color palette\n");
-	printf("      --no-color         Plain output (also when NO_COLOR is set)\n\n");
+	printf("      --no-color         Plain output (also when NO_COLOR is set, or when the output goes\n");
+	printf("                         to a file or pipe without --truecolor or --256)\n\n");
 	printf("Inside the app type /help. Requests can also be piped in, one per line:\n");
 	printf("  printf '/data dups 24\\n/compare\\n' | sort-cli\n\n");
 	printf("REQUIREMENTS:\n");
@@ -83,8 +84,8 @@ static void app_params(int argc, char ** argv) {
 		else if (!strcmp(argv[i], "-s") || !strcmp(argv[i], "--speed")) g_speed = (int)number_arg(argc, argv, i++, 5, 2000);
 		else if (!strcmp(argv[i], "--seed")) g_seed = (unsigned long)number_arg(argc, argv, i++, 0, 2147483647L);
 		else if (!strcmp(argv[i], "--no-color")) g_color = false;
-		else if (!strcmp(argv[i], "--truecolor")) { g_truecolor = true; grad_build(); }
-		else if (!strcmp(argv[i], "--256")) { g_truecolor = false; grad_build(); }
+		else if (!strcmp(argv[i], "--truecolor")) { g_truecolor = g_force_color = true; grad_build(); }
+		else if (!strcmp(argv[i], "--256")) { g_truecolor = false; g_force_color = true; grad_build(); }
 		else if (!strcmp(argv[i], "-g") || !strcmp(argv[i], "--gradient")) {
 			int p = i + 1 < argc ? grad_find(argv[i + 1]) : -1;
 			if (p < 0) {

@@ -160,7 +160,7 @@ static void test_custom_values(void) {
 	EL in[60];
 	for (int round = 0; round < 40; round++) {
 		int n = 2 + rng_int(58);
-		for (int i = 0; i < n; i++) { in[i].v = rng_int(4) == 0 ? in[rng_int(i + 1)].v : rng_int(11000) - 999; in[i].id = i; }
+		for (int i = 0; i < n; i++) { in[i].v = i && rng_int(4) == 0 ? in[rng_int(i)].v : rng_int(19999) - 9999; in[i].id = i; }
 		for (int ai = 0; ai < NALGS; ai++) {
 			const ALG * al = &ALGS[ai];
 			if (al->only2d || (al->max_n && n > al->max_n)) continue;
@@ -459,6 +459,209 @@ static void test_commands(void) {
 	end();
 }
 
+static bool same_samples(const SAMPLES * a) { return a->n == g_s.n && !memcmp(a->a, g_s.a, sizeof(EL) * (size_t)a->n); }
+
+static const char * plain(const char * s) {			/* s without escape codes */
+	static char buf[800];
+	size_t n = 0;
+	while (*s) {
+		if (*s == 27) { s = skip_escape(s); continue; }
+		if (n + 1 < sizeof buf) buf[n++] = *s;
+		s++;
+	}
+	buf[n] = 0;
+	return buf;
+}
+
+static void test_requests(void) {
+	begin("plain requests do what they say");
+	/* alg NULL: runs nothing. kind NULL: the samples stay. "shell" is the current algorithm */
+	static const struct { const char * ask, * alg, * kind; int n, mode; } ASK[] = {
+		{ "bubble sort", "bubble", NULL, 0, M_1D }, { "run timsort", "timsort", NULL, 0, M_1D },
+		{ "can you show me heapsort?", "heap", NULL, 0, M_1D }, { "Merge sort, please.", "merge", NULL, 0, M_1D },
+		{ "run", "shell", NULL, 0, M_1D }, { "sort it", "shell", NULL, 0, M_1D }, { "step insertion", "insertion", NULL, 0, M_1D },
+		{ "timsort for 20 values", "timsort", "random", 20, M_1D }, { "sort 30 random numbers with heapsort", "heap", "random", 30, M_1D },
+		{ "sort 10 random numbers from 1 to 100", "shell", "random", 10, M_1D },
+		{ "random 30", NULL, "random", 30, M_1D }, { "reversed 40", NULL, "reversed", 40, M_1D }, { "rev 40", NULL, "reversed", 40, M_1D },
+		{ "nearly sorted 40", NULL, "nearly", 40, M_1D }, { "almost sorted", NULL, "nearly", 24, M_1D },
+		{ "sorted 12", NULL, "sorted", 12, M_1D }, { "runs", NULL, "runs", 24, M_1D },
+		{ "insertion sort on nearly sorted data", "insertion", "nearly", 24, M_1D },
+		{ "sort 5 3 9 1", "shell", "custom", 4, M_1D }, { "heap 5, 3, 9, 1", "heap", "custom", 4, M_1D },
+		{ "heapsort on a 12x6 matrix", "heap", "random", 72, M_ROWS }, { "snake 12x6 heap", "heap", "random", 72, M_SNAKE },
+		{ "race quick merge on reversed 40", NULL, "reversed", 40, M_1D }, { "compare heap merge on dups 30", NULL, "dups", 30, M_1D },
+	};
+	for (size_t i = 0; i < sizeof ASK / sizeof ASK[0]; i++) {
+		execute("/data random 24");
+		grad_use_preset(0);
+		g_alg = find_alg("shell");
+		SAMPLES before = g_s;
+		run_cmd(ASK[i].ask);
+		int k = ASK[i].kind ? name_index(ASK[i].kind, KIND_NAMES, K_KINDS) : -1;
+		CHECK(!last_bullet_is(C_ERR), "`%s` answered with an error", ASK[i].ask);
+		CHECK(g_alg == find_alg(ASK[i].alg ? ASK[i].alg : "shell"), "`%s` picked %s", ASK[i].ask, ALGS[g_alg].key);
+		CHECK(transcript_has(" array accesses.") == (ASK[i].alg != NULL), "`%s` ran the wrong thing", ASK[i].ask);
+		CHECK(k < 0 ? same_samples(&before) : g_s.kind == k && g_s.n == ASK[i].n, "`%s` gave %d %s values", ASK[i].ask, g_s.n, KIND_NAMES[g_s.kind]);
+		CHECK(g_mode == ASK[i].mode, "`%s` gave mode %s", ASK[i].ask, MODE_NAMES[g_mode]);
+		CHECK(!strcmp(g_grad_name, "rainbow"), "`%s` changed the gradient to %s", ASK[i].ask, g_grad_name);
+	}
+	for (int i = 0; i < NALGS; i++) {							/* every sort by its full name */
+		char ask[80], want[80];
+		execute("/data random 7");
+		SAMPLES before = g_s;
+		run_cmd(ALGS[i].name);
+		CHECK(g_alg == i && same_samples(&before), "`%s` ran %s", ALGS[i].name, ALGS[g_alg].name);
+		snprintf(ask, sizeof ask, "explain %s", ALGS[i].name);
+		snprintf(want, sizeof want, "**%s** (%s).", ALGS[i].name, ALGS[i].cat);
+		run_cmd(ask);
+		CHECK(transcript_has(want), "`%s` explained something else", ask);
+	}
+	static const char * SAYS[][2] = {
+		{ "race quick hoare", "Race of 2 algorithms on the same 24 values (random)" },
+		{ "race oddeven merge heap", "Race of 3 algorithms" }, { "race binary insertion sort and merge sort", "Race of 2 algorithms" },
+		{ "race odd-even merge sort and heapsort", "**Odd-even merge sort**" }, { "compare quick hoare", "Work done by 2 algorithms" },
+		{ "bars", "Bars mode: 24 values" }, { "2d 40", "I left out the 40" }, { "blah", "I don't know `blah`" }, { "what can you do", "I only speak sorting" },
+	};
+	for (size_t i = 0; i < sizeof SAYS / sizeof SAYS[0]; i++) {
+		execute("/data random 24");
+		run_cmd(SAYS[i][0]);
+		CHECK(transcript_has(SAYS[i][1]), "`%s` did not say \"%s\"", SAYS[i][0], SAYS[i][1]);
+	}
+	execute("/data random 24");
+	SAMPLES before = g_s;
+	run_cmd("Magma reverse");
+	CHECK(!strcmp(g_grad_name, "magma") && g_grad_rev && same_samples(&before), "a reversed gradient changed the samples");
+	grad_use_preset(0);
+	execute("/mode snake");
+	run_cmd("2d");
+	CHECK(g_mode == M_SNAKE, "\"2d\" dropped the chosen layout");
+	run_cmd("reversed 40");
+	CHECK(g_mode == M_1D && g_s.n == 40 && g_s.kind == K_REVERSED, "\"reversed 40\" from a matrix gave %d values, %s", g_s.n, MODE_NAMES[g_mode]);
+	ui_clear();
+	end();
+}
+
+static void test_data_command(void) {
+	begin("/data, /size, /mode and /seed: all or nothing");
+	static const char * REFUSED[] = { "/data 7 oops", "/data 20x10 oops", "/data 1", "/data reversed 1", "/data 12x1", "/data 5 20000 3",
+	                                  "/size 1", "/size 1x9", "/mode snake oops", "/mode 0x5", "/mode cols 1x1", "timsort 1" };
+	for (int from = 0; from < 2; from++)						/* from bars, then from a matrix */
+		for (size_t i = 0; i < sizeof REFUSED / sizeof REFUSED[0]; i++) {
+			execute("/data random 24");
+			if (from) execute("/mode snake 12x6");
+			SAMPLES before = g_s;
+			int mode = g_mode, kind = g_kind, len = lane_len(), n1 = g_n1, w = g_w, h = g_h;
+			run_cmd(REFUSED[i]);
+			CHECK(last_bullet_is(C_ERR), "`%s` should be an error", REFUSED[i]);
+			CHECK(same_samples(&before) && g_mode == mode && g_kind == kind && lane_len() == len && g_n1 == n1 && g_w == w && g_h == h,
+			      "`%s` was refused but still changed something", REFUSED[i]);
+		}
+	execute("/mode 1d");
+
+	char line[INPUT_MAX + 1] = "/data";							/* your own values */
+	for (int i = 0; i < 90; i++) strcat(line, i % 2 ? " 3" : " 8");
+	run_cmd(line);
+	CHECK(g_s.n == 90 && !transcript_has("Kept the first"), "%d of 90 values loaded", g_s.n);
+	for (int i = 0; i < 30; i++) strcat(line, " 5");
+	run_cmd(line);
+	CHECK(g_s.n == 97 && transcript_has("first 97 of your 120 values"), "%d of 120 values loaded without a word", g_s.n);
+	run_cmd("/data -9999 9999 0 -1000");
+	CHECK(g_s.n == 4 && g_s.a[0].v == -9999 && g_s.a[1].v == 9999 && g_s.a[3].v == -1000, "your own values were changed");
+	run_cmd("/run radix");
+	CHECK(last_bullet_is(C_OK), "radix sort on -9999..9999");
+	run_cmd("/data 5 20000");
+	CHECK(last_bullet_is(C_ERR) && transcript_has("out of range"), "20000 was not reported as out of range");
+
+	for (int i = 0; i < 40; i++) {								/* any seed on screen can be typed back */
+		execute("/data random 24");
+		SAMPLES before = g_s;
+		snprintf(line, sizeof line, "/seed %lu", g_seed);
+		execute("/seed 1");
+		run_cmd(line);
+		CHECK(!last_bullet_is(C_ERR) && same_samples(&before), "`%s` did not bring the samples back", line);
+	}
+	run_cmd("/seed 2147483647");
+	CHECK(g_seed == 2147483647UL && !last_bullet_is(C_ERR), "the largest seed was refused");
+	static const char * NOSEED[] = { "/seed 2147483648", "/seed 99999999999999999999", "/seed -1", "/seed 4x" };
+	for (int i = 0; i < 4; i++) { run_cmd(NOSEED[i]); CHECK(last_bullet_is(C_ERR), "`%s` should be an error", NOSEED[i]); }
+	ui_clear();
+	end();
+}
+
+static void test_costs(void) {
+	begin("/compare order and best cases");
+	execute("/data random 24");
+	run_cmd("/compare");
+	long last = 0;
+	int skipped = 0, rows = 0;
+	for (int b = 0; b < g_nblocks; b++)
+		for (int i = 1; i < g_blocks[b].raw.n; i++) {
+			const char * p = plain(g_blocks[b].raw.v[i]);
+			rows++;
+			if (strstr(p, "(skipped:")) { skipped++; continue; }
+			long c = 0, s = 0, w = 0, acc = -1;
+			CHECK(!skipped, "a sort that ran is listed after a skipped one: %s", p);
+			CHECK(sscanf(p + 32, "%ld %ld %ld %ld", &c, &s, &w, &acc) == 4 && acc >= last, "not least work first: %s", p);
+			last = acc;
+		}
+	CHECK(rows == NALGS && skipped >= 2, "%d rows, %d skipped", rows, skipped);
+
+	enum { N = 200 };
+	static EL in[3][N];											/* sorted, reversed, all the same */
+	for (int i = 0; i < N; i++) { in[0][i].v = i; in[1][i].v = N - i; in[2][i].v = 1; in[0][i].id = in[1][i].id = in[2][i].id = i; }
+	for (int ai = 0; ai < NALGS; ai++) {
+		const ALG * al = &ALGS[ai];
+		if (al->only2d || al->max_n) continue;
+		long least = LONG_MAX;
+		for (int k = 0; k < 3; k++) {
+			TRACE T;
+			if (sort_run(al, in[k], N, N, 1, &T) && T.cmps < least) least = T.cmps;
+			trace_free(&T);
+		}
+		if (!strcmp(al->best, "n")) CHECK(least <= 4 * N, "%s: best case O(n), yet at least %ld comparisons for %d values", al->key, least, N);
+		if (!strcmp(al->best, "n²")) CHECK(least >= N * N / 8, "%s: best case O(n²), yet only %ld comparisons for %d values", al->key, least, N);
+	}
+	ui_clear();
+	end();
+}
+
+/* the few control codes dyn_write() uses, played on a small screen */
+static void play_codes(char scr[][40], int rows, const char * s) {
+	int y = 0, x = 0;
+	while (*s) {
+		if (*s == 27) {
+			s = skip_escape(s);
+			if (s[-1] == 'B') y++;
+			if (s[-1] == 'K' || s[-1] == 'J') scr[y][x] = 0;
+			if (s[-1] == 'J') for (int r = y + 1; r < rows; r++) scr[r][0] = 0;
+			continue;
+		}
+		if (*s == '\r') x = 0;
+		else if (*s == '\n') y++;
+		else { bool end = !scr[y][x]; scr[y][x++] = *s; if (end) scr[y][x] = 0; }
+		s++;
+	}
+}
+
+static void test_screen_updates(void) {
+	begin("screen updates leave exactly the new lines");
+	static const char * WORDS[] = { "", "? for shortcuts", "/explain  How a sort works", "/exit" };
+	for (int round = 0; round < 3000; round++) {
+		LINES was = {0}, now = {0};
+		SB o = {0};
+		char scr[12][40] = {{0}};
+		int have = 1 + rng_int(8), n = 1 + rng_int(8);
+		for (int i = 0; i < have; i++) { lines_add(&was, WORDS[rng_int(4)]); strcpy(scr[i], was.v[i]); }
+		for (int i = 0; i < n; i++) lines_add(&now, i < have && rng_int(3) ? was.v[i] : WORDS[rng_int(4)]);
+		dyn_write(&o, &now, &was, have);
+		play_codes(scr, 12, sb_str(&o));
+		bool ok = true;
+		for (int i = 0; i < 12; i++) if (strcmp(scr[i], i < n ? now.v[i] : "")) ok = false;
+		CHECK(ok, "%d lines drawn over %d: something is missing or left over", n, have);
+		lines_free(&was); lines_free(&now); sb_free(&o);
+	}
+	end();
+}
+
 int main(int argc, char ** argv) {
 	unsigned long long seed = argc > 1 ? strtoull(argv[1], NULL, 10) : (unsigned long long)time(NULL) % 100000;
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -481,6 +684,10 @@ int main(int argc, char ** argv) {
 	test_rendering();
 	test_gradients();
 	test_pet();
+	test_screen_updates();
+	test_requests();
+	test_data_command();
+	test_costs();
 	test_commands();
 	printf("\n%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? 1 : 0;

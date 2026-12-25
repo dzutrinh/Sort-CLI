@@ -63,7 +63,7 @@ in windows smaller than 60×22, in piped mode, and with `/pet off`.
 | `/compare [algo …]`              | Work counts for all (or some) algorithms |
 | `/explain [algo]`, `/algos [category]`, `/use <algo>` | Learn about and pick algorithms |
 | `/data [kind] [n\|WxH]`          | New samples: `random`, `sorted`, `reversed`, `nearly`, `few`, `dups`, `runs`, `sawtooth`, `organ` |
-| `/data v1 v2 …`                  | Sort your own values |
+| `/data v1 v2 …`                  | Sort your own values, -9999 to 9999, as many as fit the window |
 | `/size <n>\|<WxH>`, `/mode 1d\|2d [rows\|cols\|flat\|snake]`, `/show` | Size, layout (2D defaults to rows sorted at once), current samples |
 | `/seed [n\|random]`              | Every set of samples has a seed; the same seed, kind and size give the same samples |
 | `/gradient [preset [reverse]\|reverse\|colors…]` | 17 presets shared with Search-CLI: `rainbow` and `pastel` (from SortVis 0.6), `viridis`, `plasma`, `inferno`, `magma`, `cividis`, `turbo`, `ocean`, `fire`, `sunset`, `forest`, `ice`, `candy`, `cool`, `claude`, `grayscale`; or your own 2-18 stops: `/gradient #1e3a8a #f59e0b #fef3c7` (`#rrggbb`, `#rgb` or xterm 0-255) |
@@ -102,7 +102,8 @@ OPTIONS:
   -g, --gradient <name>  Color gradient preset (rainbow, viridis, plasma, magma, turbo, ...)
       --truecolor        Smooth 24-bit gradients (default when COLORTERM=truecolor)
       --256              Use the 256-color palette
-      --no-color         Plain output (also when NO_COLOR is set)
+      --no-color         Plain output (also when NO_COLOR is set, or when the output goes
+                         to a file or pipe without --truecolor or --256)
 ```
 
 Requests can be piped in, one per line; each result is then printed without
@@ -110,12 +111,14 @@ animating:
 ```bash
 printf '/data dups 24\n/compare\n' | ./sort-cli --seed 42
 ```
+Output sent to a file or another program is plain text; add `--256` or `--truecolor`
+to keep the colors.
 
 ## Testing
 ```bash
 make test
 ```
-`test.c` runs everything without the UI (under a second) and checks that:
+`test.c` runs everything without the UI (a second or two) and checks that:
 * every algorithm sorts every sample kind at sizes 1 to 257 (and 2048 for the
   n log n ones), the output is a permutation of the input, and algorithms marked
   stable keep equal values in order
@@ -126,6 +129,9 @@ make test
 * every frame fits windows from 50 to 200 columns, gradient presets, stops and
   reversing work in 256 and 24-bit color, Bitsy draws every mood at 14×6 and hides
   when it should, and every command and plain request answers without errors
+* plain requests run the right algorithm on the right samples, also when an algorithm
+  is spelled out (`odd-even merge sort`); a refused command changes nothing; `/compare`
+  lists the least work first; screen updates leave exactly the new lines
 
 The random inputs use a seed printed at the top of the report; pass it back to
 reproduce a run:
@@ -151,9 +157,8 @@ Algorithms never draw: they record their comparisons, swaps and writes, and the
 player redraws any step on demand.
 
 ## Notes
-Tested on macOS (Apple Clang 21). Linux should work as is (`-lm` is in the makefile).
-The Windows code path (console VT mode, `_getch` input) follows SortVis 0.6 but has
-not been tested with this version.
+Tested on macOS (Apple Clang 21) and in the Windows 11 console (GCC 16, MinGW-w64).
+Linux should work as is (`-lm` is in the makefile).
 
 **Requirements:**
 * macOS or Linux with a UTF-8, 256-color terminal

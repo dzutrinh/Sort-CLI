@@ -9,6 +9,8 @@
 #ifndef SORTCLI_GRADIENT_H
 #define SORTCLI_GRADIENT_H
 
+#include <limits.h>
+
 #define GRAD_STOPS	18
 #define GRAD_LUT	64
 
@@ -72,7 +74,7 @@ static unsigned xterm_rgb(int n) {
 /* nearest color among the 6x6x6 cube and the gray ramp */
 static int nearest256(unsigned rgb) {
 	int r = rgb >> 16 & 255, g = rgb >> 8 & 255, b = rgb & 255, best = 16;
-	long bd = 1L << 40;
+	long bd = LONG_MAX;							/* long is 32 bits on Windows */
 	int hi = r > g ? (r > b ? r : b) : (g > b ? g : b), lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
 	int last = hi - lo > 24 ? 231 : 255;		/* the gray ramp only for near-gray colors */
 	for (int n = 16; n <= last; n++) {

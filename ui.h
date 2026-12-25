@@ -268,13 +268,15 @@ static void dyn_home(SB * o) {
 /* write lines from the top of the live region; old marks what is on screen
    already (NULL: nothing usable, write everything) */
 static void dyn_write(SB * o, const LINES * L, const LINES * old, int have) {
+	bool shorter = L->n < have;
 	for (int i = 0; i < L->n; i++) {
 		if (i) sb_puts(o, i < have ? "\r\x1b[1B" : "\r\n");	/* move down, or open a new line */
-		if (old && i < old->n && i < have && !strcmp(old->v[i], L->v[i])) continue;
+		bool same = old && i < old->n && i < have && !strcmp(old->v[i], L->v[i]);
+		if (same && !(shorter && i == L->n - 1)) continue;	/* erasing starts at the cursor, so end past the last line */
 		sb_puts(o, L->v[i]);
 		sb_puts(o, RST "\x1b[K");
 	}
-	if (L->n < have) sb_puts(o, "\x1b[J");				/* the region got shorter */
+	if (shorter) sb_puts(o, "\x1b[J");					/* erase what is left of the old region */
 }
 
 static void shown_set(const LINES * L) {

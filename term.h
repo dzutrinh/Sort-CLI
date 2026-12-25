@@ -46,11 +46,13 @@ enum {
 
 static bool g_interactive = false;	/* stdin and stdout are both terminals */
 static bool g_color = true;			/* emit SGR color sequences */
+static bool g_force_color = false;	/* --truecolor or --256: color in files and pipes too */
 static bool g_raw = false;			/* terminal is in raw mode */
 
 #ifdef _WIN32
 static HANDLE g_hin, g_hout;
 static DWORD g_in_mode, g_out_mode;
+static UINT g_out_cp = 0;			/* code page to put back on exit, 0 = nothing changed */
 #else
 static struct termios g_saved;
 #endif
@@ -92,14 +94,17 @@ static void term_size(int * cols, int * rows) {
 }
 
 static void term_restore(void) {
-	if (!g_raw) return;
-	fputs("\x1b[?25h\x1b[0m", stdout);
+	if (g_raw) fputs("\x1b[?25h\x1b[0m", stdout);
 	fflush(stdout);
 #ifdef _WIN32
-	SetConsoleMode(g_hin, g_in_mode);
-	SetConsoleMode(g_hout, g_out_mode);
+	if (g_raw) SetConsoleMode(g_hin, g_in_mode);
+	if (g_out_cp) {						/* the shell keeps using this console */
+		SetConsoleMode(g_hout, g_out_mode);
+		SetConsoleOutputCP(g_out_cp);
+		g_out_cp = 0;
+	}
 #else
-	tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
+	if (g_raw) tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
 #endif
 	g_raw = false;
 }
@@ -116,20 +121,35 @@ static void on_winch(int s) { (void)s; }	/* only wakes poll() up */
 
 /* Switch to raw input when both ends are terminals; false on hard failure */
 static bool term_start(void) {
-	setlocale(LC_ALL, "");
-	g_interactive = TERM_ISATTY(0) && TERM_ISATTY(1);
-	if (!g_interactive) return true;
+	bool in_tty = TERM_ISATTY(0), out_tty = TERM_ISATTY(1);
 #ifdef _WIN32
+	/* No setlocale() here: once a locale is set, the C runtime re-encodes what
+	   it writes to a console, and our UTF-8 comes out garbled. */
 	g_hout = GetStdHandle(STD_OUTPUT_HANDLE);
 	g_hin = GetStdHandle(STD_INPUT_HANDLE);
-	if (!GetConsoleMode(g_hout, &g_out_mode) || !GetConsoleMode(g_hin, &g_in_mode)) {
-		g_interactive = false;
-		return true;
+	in_tty = in_tty && GetConsoleMode(g_hin, &g_in_mode);		/* _isatty() also says yes to NUL */
+	out_tty = out_tty && GetConsoleMode(g_hout, &g_out_mode);
+#else
+	setlocale(LC_ALL, "");
+#endif
+	g_interactive = in_tty && out_tty;
+	if (!out_tty && !g_force_color) g_color = false;			/* files and pipes get plain text */
+#ifdef _WIN32
+	if (out_tty) {							/* also when the requests are piped in */
+		g_out_cp = GetConsoleOutputCP();
+		SetConsoleOutputCP(CP_UTF8);
+		atexit(term_restore);
+		signal(SIGINT, on_fatal_signal);
+		signal(SIGBREAK, on_fatal_signal);
+		if (!SetConsoleMode(g_hout, g_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+			if (g_interactive) return false;	/* no VT support: Windows 10 1511 or later needed */
+			g_color = false;
+		}
 	}
-	if (!SetConsoleMode(g_hout, g_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-		return false;			/* no VT support: Windows 10 1511 or later needed */
+#endif
+	if (!g_interactive) return true;
+#ifdef _WIN32
 	SetConsoleMode(g_hin, g_in_mode & ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT));
-	SetConsoleOutputCP(CP_UTF8);
 #else
 	if (tcgetattr(STDIN_FILENO, &g_saved) == -1) {
 		g_interactive = false;

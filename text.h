@@ -14,7 +14,7 @@ typedef struct { char * s; size_t len, cap; } SB;
 
 static void * xrealloc(void * p, size_t n) {
 	p = realloc(p, n ? n : 1);
-	if (!p) { fputs("search-cli: out of memory\n", stderr); exit(1); }
+	if (!p) { fputs("sort-cli: out of memory\n", stderr); exit(1); }
 	return p;
 }
 

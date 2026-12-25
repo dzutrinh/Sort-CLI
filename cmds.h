@@ -9,6 +9,7 @@
 #define SORTCLI_CMDS_H
 
 #include <ctype.h>
+#include <limits.h>
 
 /*---- APP STATE ---------------------------*/
 static SAMPLES g_s;
@@ -22,6 +23,7 @@ static bool g_quit = false;
 
 /* input line, menu, history */
 #define INPUT_MAX	400
+#define MAX_ARGS	(INPUT_MAX / 2 + 1)		/* a full line of one-letter words */
 #define HIST_MAX	100
 static char g_in[INPUT_MAX + 1];
 static int g_len = 0, g_cur = 0, g_sel = 0;
@@ -50,25 +52,34 @@ static void lower(char * d, const char * s, size_t n) {
 	d[i] = 0;
 }
 
+/* exact key or alias; w is in lower case */
+static int alg_named(const char * w) {
+	for (int i = 0; i < NALGS; i++)
+		if (!strcmp(w, ALGS[i].key) || word_in(ALGS[i].aliases, w)) return i;
+	return -1;
+}
+
 /* exact key, alias, then unique prefix of at least 3 letters */
 static int find_alg(const char * s) {
 	char w[48];
 	lower(w, s, sizeof w);
-	for (int i = 0; i < NALGS; i++)
-		if (!strcmp(w, ALGS[i].key) || word_in(ALGS[i].aliases, w)) return i;
-	int hit = -1;
-	if (strlen(w) >= 3)
+	int hit = alg_named(w);
+	if (hit < 0 && strlen(w) >= 3)
 		for (int i = 0; i < NALGS; i++)
 			if (has_prefix(ALGS[i].key, w)) { if (hit >= 0) return -1; hit = i; }
 	return hit;
 }
 
+static int name_index(const char * w, const char * const * names, int n) {
+	for (int i = 0; i < n; i++) if (!strcmp(w, names[i])) return i;
+	return -1;
+}
+
 static int find_name(const char * s, const char * const * names, int n) {
 	char w[48];
 	lower(w, s, sizeof w);
-	for (int i = 0; i < n; i++) if (!strcmp(w, names[i])) return i;
-	int hit = -1;
-	if (strlen(w) >= 2)
+	int hit = name_index(w, names, n);
+	if (hit < 0 && strlen(w) >= 2)
 		for (int i = 0; i < n; i++)
 			if (has_prefix(names[i], w)) { if (hit >= 0) return -1; hit = i; }
 	return hit;
@@ -79,6 +90,22 @@ static bool parse_int(const char * s, int * v) {
 	long x = strtol(s, &end, 10);
 	if (end == s || *end || x < -9999 || x > 9999) return false;
 	*v = (int)x;
+	return true;
+}
+
+/* a whole number of any size, to tell "out of range" from "not a number" */
+static bool is_number(const char * s) {
+	if (*s == '-' || *s == '+') s++;
+	return *s && strspn(s, "0123456789") == strlen(s);
+}
+
+/* the same range as --seed; every seed the program shows can be typed back */
+static bool parse_seed(const char * s, unsigned long * seed) {
+	char * end;
+	errno = 0;
+	long x = strtol(s, &end, 10);
+	if (end == s || *end || errno || x < 0 || x > 2147483647L) return false;
+	*seed = (unsigned long)x;
 	return true;
 }
 
@@ -101,7 +128,7 @@ static void fit_2d(int * w, int * h) {
 	if (*h < 2) *h = 2;
 }
 
-static int lane_len(void) { return g_mode == M_1D ? g_n1 : g_mode == M_ROWS ? g_w : g_mode == M_COLS ? g_h : g_w * g_h; }
+static int lane_len(void) { return g_mode == M_1D ? g_s.n : g_mode == M_ROWS ? g_w : g_mode == M_COLS ? g_h : g_w * g_h; }
 
 static void regen(void) {
 	if (g_kind == K_CUSTOM && g_mode == M_1D && g_ncustom > 0) {
@@ -167,7 +194,7 @@ static bool check_alg(int ai, bool race) {
 		say(C_ERR, "%s sorts a matrix: switch to 2D first with `/mode 2d`.", al->name);
 		return false;
 	}
-	int len = race ? g_n1 : lane_len();
+	int len = race ? g_s.n : lane_len();
 	if (al->max_n && len > al->max_n) {
 		say(C_ERR, "%s is limited to %d values because it is so slow, and this would sort %d. Try `/size %d`.",
 		    al->name, al->max_n, len, al->max_n);
@@ -467,7 +494,7 @@ static void cmd_compare(int argc, char ** argv) {
 	for (int i = 1; i < n; i++)							/* least work first */
 		for (int j = i; j > 0; j--) {
 			CMPROW * a = &rows[j - 1], * b = &rows[j];
-			long ka = a->ok ? a->acc : (1L << 60), kb = b->ok ? b->acc : (1L << 60);
+			long ka = a->ok ? a->acc : LONG_MAX, kb = b->ok ? b->acc : LONG_MAX;	/* skipped ones last */
 			if (kb >= ka) break;
 			CMPROW t = *a; *a = *b; *b = t;
 		}
@@ -549,39 +576,57 @@ static bool set_size_2d(int w, int h) {
 	return true;
 }
 
+static void set_mode(int mode) {
+	if (mode != M_1D) { int fw, fh; fit_2d(&fw, &fh); if (g_w > fw) g_w = fw; if (g_h > fh) g_h = fh; }
+	else if (g_n1 > fit_1d()) g_n1 = fit_1d();
+	g_mode = mode;
+	if (g_kind == K_CUSTOM && g_mode != M_1D) g_kind = K_RANDOM;
+}
+
+/* New samples: n values as bars, or a wh[0]×wh[1] matrix. kind and mode -1, n and
+   wh NULL keep what is there. A size that is refused changes nothing. */
+static bool make_samples(int kind, int mode, const int * n, const int * wh) {
+	if (n && !set_size_1d(*n)) return false;
+	if (wh && !set_size_2d(wh[0], wh[1])) return false;
+	set_mode(mode >= 0 ? mode : n ? M_1D : wh && g_mode == M_1D ? M_ROWS : g_mode);
+	if (kind >= 0) g_kind = kind;
+	else if (g_kind == K_CUSTOM) g_kind = K_RANDOM;
+	g_seed = new_seed();
+	regen();
+	announce_samples("New samples:");
+	return true;
+}
+
 static void cmd_data(int argc, char ** argv) {
-	int v, w, h;
+	int n = 0, wh[2] = { 0, 0 }, kind = -1;
 	if (!argc) {
 		say(C_TEXT, "Current samples: %d %s values (%s), %s, seed %lu.", g_s.n, KIND_NAMES[g_s.kind], KIND_DESC[g_s.kind], mode_label(), g_seed);
 		show_current();
 		return;
 	}
 	bool all_ints = true;
-	for (int i = 0; i < argc; i++) if (!parse_int(argv[i], &v)) all_ints = false;
+	for (int i = 0; i < argc; i++) if (!parse_int(argv[i], &n)) all_ints = false;
 	if (all_ints && argc >= 2) {						/* your own values */
-		g_ncustom = 0;
-		for (int i = 0; i < argc && g_ncustom < fit_1d(); i++) {
-			parse_int(argv[i], &v);
-			g_custom[g_ncustom++] = v < -999 ? -999 : v > 9999 ? 9999 : v;
-		}
+		int fit = fit_1d();
+		g_ncustom = argc < fit ? argc : fit;
+		for (int i = 0; i < g_ncustom; i++) parse_int(argv[i], &g_custom[i]);
 		g_kind = K_CUSTOM;
 		g_mode = M_1D;
 		regen();
 		announce_samples("Loaded");
+		if (argc > fit) say_more("Kept the first %d of your %d values: no more fit the window.", fit, argc);
 		return;
 	}
-	int kind = g_kind == K_CUSTOM ? K_RANDOM : g_kind;
-	for (int i = 0; i < argc; i++) {
+	bool bars = false, matrix = false;
+	for (int i = 0; i < argc; i++) {					/* read every word before changing anything */
 		int k;
-		if (parse_int(argv[i], &v)) { if (!set_size_1d(v)) return; g_mode = M_1D; }
-		else if (parse_wxh(argv[i], &w, &h)) { if (!set_size_2d(w, h)) return; if (g_mode == M_1D) g_mode = M_ROWS; }
+		if (parse_int(argv[i], &n)) { bars = true; matrix = false; }
+		else if (parse_wxh(argv[i], &wh[0], &wh[1])) { matrix = true; bars = false; }
 		else if ((k = find_name(argv[i], KIND_NAMES, K_KINDS - 1)) >= 0) kind = k;
+		else if (is_number(argv[i])) { say(C_ERR, "`%s` is out of range: numbers go from -9999 to 9999.", argv[i]); return; }
 		else { say(C_ERR, "Unknown kind `%s`. Try random, sorted, reversed, nearly, few, dups, runs, sawtooth or organ.", argv[i]); return; }
 	}
-	g_kind = kind;
-	g_seed = new_seed();
-	regen();
-	announce_samples("New samples:");
+	make_samples(kind, -1, bars ? &n : NULL, matrix ? wh : NULL);
 }
 
 static void cmd_size(int argc, char ** argv) {
@@ -614,19 +659,17 @@ static void cmd_mode(int argc, char ** argv) {
 		return;
 	}
 	int mode = -1, w = 0, h = 0;
+	bool sized = false;
 	for (int i = 0; i < argc; i++) {
 		int m;
 		if (!strcmp(argv[i], "2d") || !strcmp(argv[i], "matrix")) { if (mode < 0 || mode == M_1D) mode = g_mode == M_1D ? M_ROWS : g_mode; }
 		else if (!strcmp(argv[i], "columns")) mode = M_COLS;
-		else if (parse_wxh(argv[i], &w, &h)) { if (mode < 0 || mode == M_1D) mode = g_mode == M_1D ? M_ROWS : g_mode; }
+		else if (parse_wxh(argv[i], &w, &h)) { sized = true; if (mode < 0 || mode == M_1D) mode = g_mode == M_1D ? M_ROWS : g_mode; }
 		else if ((m = find_name(argv[i], MODE_NAMES, M_MODES)) >= 0) mode = m;
 		else { say(C_ERR, "Unknown mode `%s`. Try 1d, 2d, flat, snake, rows or cols.", argv[i]); return; }
 	}
-	if (w && !set_size_2d(w, h)) return;
-	if (mode != M_1D) { int fw, fh; fit_2d(&fw, &fh); if (g_w > fw) g_w = fw; if (g_h > fh) g_h = fh; }
-	else if (g_n1 > fit_1d()) g_n1 = fit_1d();
-	g_mode = mode;
-	if (g_kind == K_CUSTOM && g_mode != M_1D) g_kind = K_RANDOM;
+	if (sized && !set_size_2d(w, h)) return;
+	set_mode(mode);
 	regen();
 	announce_samples(g_mode == M_1D ? "Bars mode:" : "Matrix mode:");
 }
@@ -735,11 +778,9 @@ static void cmd_color(int argc, char ** argv) {
 }
 
 static void cmd_seed(int argc, char ** argv) {
-	int v;
 	if (!argc) { say(C_TEXT, "Seed **%lu**. `/seed 42` makes the samples reproducible, `/seed random` picks a new one.", g_seed); return; }
 	if (!strcmp(argv[0], "random")) g_seed = new_seed() ^ (unsigned long)now_ms() % 99991;
-	else if (parse_int(argv[0], &v) && v >= 0) g_seed = (unsigned long)v;
-	else { say(C_ERR, "Usage: `/seed 42` or `/seed random`."); return; }
+	else if (!parse_seed(argv[0], &g_seed)) { say(C_ERR, "Usage: `/seed 42` (0 to 2147483647) or `/seed random`."); return; }
 	if (g_kind == K_CUSTOM) g_kind = K_RANDOM;
 	regen();
 	announce_samples("Reseeded:");
@@ -787,71 +828,122 @@ static void cmd_exit(int argc, char ** argv) {
 }
 
 /*---- PLAIN-LANGUAGE REQUESTS -------------*/
-static const char * FILLER = " sort sorting sorts sorted? with on the a an of values value numbers run show me please using in and to ";
+/* Words that say nothing about a request. They are looked up before abbreviations,
+   so that "run", "for" and "can" do not turn into runs, forest and candy. */
+static const char * FILLER =
+	" a about again algorithm algorithms all an and any are array at be bit by can could data do does element elements"
+	" for from get give go has have i in into is it item items its just let like list look make me my need now number"
+	" numbers of on one or our please sample samples see set should show some sorting sorts that the them then there"
+	" these this to try up use using value values want watch we will with would you your ";
+
+typedef struct { char w[48]; bool comma; } ASKWORD;
+
+/* one word of a request: lower case, no quotes, brackets, punctuation or 's */
+static ASKWORD word_of(const char * s) {
+	ASKWORD o = { "", false };
+	lower(o.w, s + strspn(s, "(\"'"), sizeof o.w);
+	size_t n = strlen(o.w);
+	while (n && strchr(",.?!:;)\"'", o.w[n - 1])) { o.comma = o.comma || o.w[n - 1] == ','; o.w[--n] = 0; }
+	if (n > 2 && !strcmp(o.w + n - 2, "'s")) o.w[n - 2] = 0;
+	return o;
+}
+
+/* A sort spelled in several words: "odd-even merge sort" is neither odd-even nor
+   merge sort. Joins up to 3 words from w on into a key or alias, skipping "sort";
+   used is how many words that took. */
+static int long_name(const ASKWORD * w, int n, bool several, int * used) {
+	char all[150] = "";
+	int hit = -1, parts = 0;
+	bool keys = true;							/* "race quick hoare" does name two sorts */
+	for (int i = 0; i < n && parts < 3; i++) {
+		char p[48];
+		size_t k = 0;
+		for (const char * c = w[i].w; *c; c++) if (*c != '-') p[k++] = *c;
+		if (k >= 4 && !strncmp(p + k - 4, "sort", 4)) k -= 4;
+		p[k] = 0;
+		if (k) {
+			if (parts && isdigit((unsigned char)p[0])) break;	/* "quick 3" is not quick3 */
+			int a = alg_named(p);
+			keys = keys && a >= 0 && !strcmp(p, ALGS[a].key) && !strchr(w[i].w, '-');
+			strcat(all, p);
+			if (++parts > 1 && (a = alg_named(all)) >= 0 && !(several && keys)) { hit = a; *used = i + 1; }
+		}
+		if (w[i].comma) break;
+	}
+	return hit;
+}
+
+static void add_alg(int * list, int * n, int a) {
+	for (int i = 0; i < *n; i++) if (list[i] == a) return;
+	if (*n < MAX_RACE) list[(*n)++] = a;
+}
 
 static void natural(int argc, char ** argv) {
-	int algs[MAX_RACE], na = 0, kind = -1, num = -1, mode = -1, grad = -1, w = 0, h = 0;
-	bool race = false, compare = false, explain = false, step = false, help = false, quit = false, unknown = false;
-	char unk[48] = "";
+	static ASKWORD ws[MAX_ARGS];
+	char * nums[MAX_ARGS], * av[MAX_RACE];
+	int algs[MAX_RACE], n = 0, nn = 0, na = 0, num = 0, kind = -1, mode = -1, grad = -1, wh[2] = { 0, 0 };
+	bool race = false, compare = false, explain = false, step = false, go = false, help = false, quit = false;
+	bool sized = false, flip = false;
+	const char * unknown = NULL;
 	for (int i = 0; i < argc; i++) {
-		char t[48];
-		int v, k;
-		lower(t, argv[i], sizeof t);
-		size_t n = strlen(t);
-		while (n && strchr(",.?!:;", t[n - 1])) t[--n] = 0;
-		if (!n) continue;
-		if (parse_int(t, &v)) num = v;
-		else if (parse_wxh(t, &w, &h)) { if (mode < 0) mode = M_ROWS; }
-		else if (!strcmp(t, "race") || !strcmp(t, "vs") || !strcmp(t, "versus")) race = true;
-		else if (!strcmp(t, "compare")) compare = true;
-		else if (!strcmp(t, "explain") || !strcmp(t, "how") || !strcmp(t, "what") || !strcmp(t, "why") || !strcmp(t, "describe")) explain = true;
-		else if (!strcmp(t, "step") || !strcmp(t, "slowly")) step = true;
-		else if (!strcmp(t, "help") || !strcmp(t, "commands")) help = true;
-		else if (!strcmp(t, "exit") || !strcmp(t, "quit") || !strcmp(t, "bye")) quit = true;
-		else if (!strcmp(t, "2d") || !strcmp(t, "matrix") || !strcmp(t, "grid")) { if (mode < 0) mode = M_ROWS; }
-		else if (!strcmp(t, "1d") || !strcmp(t, "bars")) mode = M_1D;
-		else if (!strcmp(t, "rows") || !strcmp(t, "row")) mode = M_ROWS;
-		else if (!strcmp(t, "cols") || !strcmp(t, "columns") || !strcmp(t, "column")) mode = M_COLS;
+		ws[n] = word_of(argv[i]);
+		if (word_in(" race vs versus ", ws[n].w)) race = true;
+		if (!strcmp(ws[n].w, "compare")) compare = true;
+		if (ws[n].w[0]) n++;
+	}
+	int matrix = g_mode == M_1D ? M_ROWS : g_mode;		/* like /mode 2d, "2d" keeps a layout chosen before */
+	for (int i = 0; i < n; i++) {
+		const char * t = ws[i].w;
+		int k, v, used = 1;
+		if ((k = long_name(ws + i, n - i, race || compare, &used)) >= 0) { add_alg(algs, &na, k); i += used - 1; }
+		else if (parse_int(t, &v)) { if (!nn) num = v; nums[nn++] = ws[i].w; }		/* "10 random numbers from 1 to 100" */
+		else if (parse_wxh(t, &wh[0], &wh[1])) { sized = true; if (mode < 0) mode = matrix; }
+		else if (word_in(" race vs versus compare ", t)) continue;
+		else if (word_in(" explain how what why describe ", t)) explain = true;
+		else if (word_in(" step slowly ", t)) step = true;
+		else if (word_in(" help commands ", t)) help = true;
+		else if (word_in(" exit quit bye ", t)) quit = true;
+		else if (word_in(" 2d matrix grid ", t)) { if (mode < 0) mode = matrix; }
+		else if (word_in(" 1d bars ", t)) mode = M_1D;
+		else if (word_in(" rows row ", t)) mode = M_ROWS;
+		else if (word_in(" cols columns column ", t)) mode = M_COLS;
 		else if (!strcmp(t, "snake")) mode = M_SNAKE;
 		else if (!strcmp(t, "flat")) mode = M_FLAT;
-		else if ((k = find_alg(t)) >= 0) { if (na < MAX_RACE) algs[na++] = k; }
-		else if ((k = find_name(t, KIND_NAMES, K_KINDS - 1)) >= 0 && n >= 3) kind = k;
+		else if (word_in(" run sort ", t)) go = true;
+		else if (!strcmp(t, "almost")) kind = K_NEARLY;
+		else if (!strcmp(t, "reverse") && grad >= 0 && grad_find(ws[i - 1].w) == grad) flip = true;
+		else if ((k = name_index(t, KIND_NAMES, K_KINDS - 1)) >= 0) { if (k != K_SORTED || kind < 0) kind = k; }	/* "nearly sorted" */
+		else if ((k = alg_named(t)) >= 0) add_alg(algs, &na, k);
+		else if (word_in(FILLER, t)) continue;
+		else if ((k = find_alg(t)) >= 0) add_alg(algs, &na, k);				/* abbreviations from here on */
+		else if (strlen(t) >= 3 && (k = find_name(t, KIND_NAMES, K_KINDS - 1)) >= 0) kind = k;
 		else if ((k = grad_find(t)) >= 0) grad = k;
-		else if (!word_in(FILLER, t)) { unknown = true; snprintf(unk, sizeof unk, "%s", t); }
+		else unknown = t;
 	}
 	if (quit) { g_quit = true; return; }
 	if (help) { cmd_help(0, NULL); return; }
-	char * av[MAX_RACE];
 	for (int i = 0; i < na; i++) av[i] = (char *)ALGS[algs[i]].key;
-	if (race || (na >= 2 && !compare)) { cmd_race(na, av); return; }
-	if (compare) { cmd_compare(na, av); return; }
-	if (explain && na) { cmd_explain(1, av); return; }
-	bool changed = false;
-	if (mode >= 0 && mode != g_mode) {
-		char wh[24], * mv[2] = { (char *)MODE_NAMES[mode], wh };
-		snprintf(wh, sizeof wh, "%dx%d", w ? w : g_w, h ? h : g_h);
-		cmd_mode(w ? 2 : 1, mv);
-		changed = true;
+	if (explain && na && !race && !compare) { for (int i = 0; i < na; i++) cmd_explain(1, av + i); return; }
+
+	/* samples and colors first, then whatever runs on them */
+	bool runs = na || race || compare || step || (go && !explain), changed = true;
+	if (nn == 1 && mode > M_1D) { say(C_WARN, "A matrix needs a size like `20x12`, so I left out the %d.", num); nn = 0; }
+	if (nn > 1 && kind < 0) cmd_data(nn, nums);						/* your own values */
+	else if (kind >= 0 || nn || sized) {
+		if (!make_samples(kind, mode, nn ? &num : NULL, sized && mode != M_1D ? wh : NULL)) return;
 	}
-	if (kind >= 0 || (num > 0 && !changed)) {
-		char nb[16], * dv[2];
-		int dn = 0;
-		if (kind >= 0) dv[dn++] = (char *)KIND_NAMES[kind];
-		if (num > 0 && g_mode == M_1D) { snprintf(nb, sizeof nb, "%d", num); dv[dn++] = nb; }
-		cmd_data(dn, dv);
-		changed = true;
-	}
-	if (grad >= 0) { char * gv[1] = { (char *)GPRESETS[grad].name }; cmd_gradient(1, gv); changed = true; }
-	if (na == 1) { run_alg(algs[0], step); return; }
-	if (step && !na) { run_alg(g_alg, true); return; }
-	if (changed) return;
-	if (unknown) say(C_TEXT, "I don't know `%s`. Try `timsort`, `race quick merge heap`, `explain smooth`, `reversed 40`, `2d rows` or `/help`.", unk);
-	else say(C_TEXT, "I only speak sorting. Try `timsort`, `race quick merge heap`, `explain smooth`, `reversed 40`, `2d rows` or `/help`.");
+	else if (mode >= 0 && (mode != g_mode || !runs)) { char * mv[1] = { (char *)MODE_NAMES[mode] }; cmd_mode(1, mv); }
+	else changed = false;
+	if (grad >= 0) { char * gv[2] = { (char *)GPRESETS[grad].name, "reverse" }; cmd_gradient(flip ? 2 : 1, gv); changed = true; }
+
+	if (race || (na > 1 && !compare)) cmd_race(na, av);
+	else if (compare) cmd_compare(na, av);
+	else if (runs) run_alg(na ? algs[0] : g_alg, step);
+	else if (!changed && unknown) say(C_TEXT, "I don't know `%s`. Try `timsort`, `race quick merge heap`, `explain smooth`, `reversed 40`, `2d rows` or `/help`.", unknown);
+	else if (!changed) say(C_TEXT, "I only speak sorting. Try `timsort`, `race quick merge heap`, `explain smooth`, `reversed 40`, `2d rows` or `/help`.");
 }
 
 /*---- DISPATCH ----------------------------*/
-#define MAX_ARGS	80
-
 static void execute(const char * line) {
 	char buf[INPUT_MAX + 1], * argv[MAX_ARGS];
 	int argc = 0;
